@@ -1,0 +1,44 @@
+function ingestTransaction(userId, amount, merchant, location) {
+  const doc = {
+    userId: userId,
+    amount: amount,
+    merchant: merchant,
+    ts: new Date(),
+    location: location,
+    // Default status for a new transaction
+    riskStatus: "pending" 
+  };
+  const res = db.transactions.insertOne(doc);
+  print(`[INGEST] Inserted tx ${res.insertedId} for user ${userId}`);
+  return res.insertedId;
+}
+
+function runAnalytics() {
+  const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+  
+  print("\n[ANALYTICS] Running High-Risk, High-Value Report...");
+
+  // Optimized pipeline using the idx_risk_ts_amount index (Equality, Sort, Range)
+  const pipeline = [
+    { $match: { 
+      riskStatus: "high_risk", 
+      amount: { $gt: 2000 }, 
+      ts: { $gte: oneHourAgo } 
+    }},
+    { $sort: { ts: -1 } }, // Index supports this sort - no blocking sort
+    { $project: { _id: 1, userId: 1, amount: 1, merchant: 1, ts: 1, flaggedAt: 1 } }
+  ];
+  
+  // Explain the query plan to prove the index is used
+  // printjson(db.transactions.explain("executionStats").aggregate(pipeline)); 
+  
+  const results = db.transactions.aggregate(pipeline).toArray();
+  
+  print(`[ANALYTICS] Found ${results.length} High Risk Transactions > $2000 in last hour.`);
+  results.forEach(r => printjson(r));
+}
+
+// Attach functions to the shell's global context for easy execution
+this.startFraudEngine = startFraudEngine;
+this.ingestTransaction = ingestTransaction;
+this.runAnalytics = runAnalytics;

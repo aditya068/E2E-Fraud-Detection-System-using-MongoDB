@@ -1,0 +1,47 @@
+const DB_NAME = "zenfraudx_demo";
+const db = db.getSiblingDB(DB_NAME);
+
+// --- 1. CLEANUP ---
+db.users.drop();
+db.transactions.drop();
+db.alerts.drop(); // The separate collection for analyst workflow
+
+// --- 2. USERS COLLECTION (Read Context) ---
+db.users.createIndex({ _id: 1 }, { unique: true, name: "idx_pk_user" });
+
+// --- 3. TRANSACTIONS COLLECTION (Core Data) ---
+
+// Compound Index: Optimizes the primary analytics query ($match on riskStatus, $sort on ts, range on amount)
+// Note: We prioritize the sort key (ts) over the second range key (amount) to avoid a blocking sort.
+db.transactions.createIndex(
+  { riskStatus: 1, ts: -1, amount: 1 },
+  { name: "idx_risk_ts_amount" }
+);
+
+// TTL Index: Automatically deletes logs after 30 days (2,592,000 seconds)
+db.transactions.createIndex(
+  { ts: 1 },
+  { expireAfterSeconds: 2592000, name: "idx_ttl_ts" }
+);
+
+// Geospatial Index: For the fraud rule check (is location near the user's home?)
+db.transactions.createIndex(
+  { location: "2dsphere" },
+  { name: "idx_2dsphere_location" }
+);
+
+// Partial Index: Only indexes transactions that need human review (0.1% of data)
+db.transactions.createIndex(
+  { riskStatus: 1 },
+  { partialFilterExpression: { riskStatus: "review" }, name: "idx_partial_review" }
+);
+
+// --- 4. ALERTS COLLECTION (Analyst Workflow) ---
+db.alerts.createIndex({ txId: 1, userId: 1 }, { name: "idx_alerts_txuser" });
+
+// --- 5. SEED DATA ---
+db.users.insertMany([
+  { _id: "U123", name: "Alice", riskSegment: "low", accountLimit: 10000, deviceTrust: 0.9, lastLogin: new Date(Date.now() - 3600 * 1000) },
+  { _id: "U124", name: "Bob", riskSegment: "medium", accountLimit: 2000, deviceTrust: 0.6, lastLogin: new Date(Date.now() - 3 * 24 * 3600 * 1000) },
+  { _id: "U125", name: "Mallory", riskSegment: "high", accountLimit: 500, deviceTrust: 0.2, lastLogin: new Date(Date.now() - 30 * 60 * 1000) }
+]);

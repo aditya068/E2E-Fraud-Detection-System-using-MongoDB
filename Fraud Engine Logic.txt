@@ -1,0 +1,86 @@
+// A simple model for demonstration purposes
+function simpleRiskModel(txDoc, userDoc) {
+  const amount = txDoc.amount || 0;
+  const merchant = (txDoc.merchant || "").toLowerCase();
+  
+  // Rule 1: High risk user -> Always high risk
+  if (userDoc && userDoc.riskSegment === "high") return "high_risk";
+  
+  // Rule 2: High amount + specific merchant -> High risk
+  if (amount > 2000 && merchant.includes("tesla")) return "high_risk";
+  
+  // Rule 3: Medium amount
+  if (amount > 1000) return "medium_risk";
+  
+  return "low_risk";
+}
+
+function startFraudEngine() {
+  print("\n[ENGINE] Starting real-time Change Stream listener...");
+  // Listen only for insert operations on the transactions collection
+  const pipeline = [{ $match: { operationType: "insert" } }];
+  
+  // Use 'default' (fullDocument) to get the whole transaction payload
+  const cs = db.transactions.watch(pipeline, { fullDocument: "default" });
+
+  while (cs.hasNext()) {
+    const change = cs.next();
+    const tx = change.fullDocument;
+    if (!tx) continue;
+    
+    const txId = tx._id;
+    const userId = tx.userId;
+    print(`\n[ENGINE] New TX: ${txId} user=${userId} amount=${tx.amount}`);
+
+    // Read Context (simulates getting user history/profile)
+    const userDoc = db.users.findOne({ _id: userId });
+
+    const risk = simpleRiskModel(tx, userDoc);
+    print(`[ENGINE] Computed risk: ${risk}`);
+
+    if (risk === "high_risk" || risk === "medium_risk") {
+      // --- START: ACID TRANSACTION ---
+      const session = db.getMongo().startSession();
+      try {
+        // Use snapshot isolation for consistency and w:majority for durability
+        session.startTransaction({
+          readConcern: { level: "snapshot" }, 
+          writeConcern: { w: "majority" }
+        });
+
+        const sessDB = session.getDatabase(DB_NAME);
+        
+        // 1. ATOMICALLY UPDATE TRANSACTION STATUS
+        const updateRes = sessDB.transactions.updateOne(
+          { _id: txId },
+          { $set: { riskStatus: risk, flaggedAt: new Date() } },
+          { session: session }
+        );
+        
+        // 2. ATOMICALLY INSERT ANALYST ALERT
+        sessDB.alerts.insertOne({
+          txId: txId,
+          userId: userId,
+          severity: (risk === "high_risk" ? "critical" : "medium"),
+          reason: "automated_rule",
+          createdAt: new Date(),
+          amount: tx.amount,
+          merchant: tx.merchant
+        }, { session: session });
+
+        session.commitTransaction();
+        print(`[ENGINE] Tx ${txId} flagged and alert created (ATOMIC).`);
+      } catch (err) {
+        print(`[ENGINE] TRANSACTION ABORTED for tx ${txId}. Error: ${err.message}`);
+        try { session.abortTransaction(); } catch(e) {}
+      } finally {
+        session.endSession();
+      }
+      // --- END: ACID TRANSACTION ---
+    } else {
+      // Standard low-risk update (no transaction needed)
+      db.transactions.updateOne({ _id: txId }, { $set: { riskStatus: risk } });
+      print(`[ENGINE] Tx ${txId} set to ${risk} (single-write).`);
+    }
+  }
+}

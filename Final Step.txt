@@ -1,0 +1,11 @@
+// High Risk: High amount + Tesla
+ingestTransaction("U123", 5500, "Tesla Motors", { type: "Point", coordinates: [-74.0, 40.71] });
+
+// Medium Risk
+ingestTransaction("U124", 1500, "Starbucks", { type: "Point", coordinates: [-74.0, 40.71] });
+
+// High Risk: High risk user (Mallory)
+ingestTransaction("U125", 100, "Gas Station", { type: "Point", coordinates: [-74.0, 40.71] });
+
+// Run the analytics report
+runAnalytics();
